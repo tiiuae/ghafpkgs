@@ -20,6 +20,9 @@ nix run .#update-deps
 # Upgrade source dependencies (potentially breaking)
 nix run .#update-deps -- --upgrade
 
+# Refresh FortiVPN's pinned Git hashes
+nix run .#update-deps -- --refresh-fortivpn-hashes
+
 # Show help
 nix run .#update-deps -- --help
 
@@ -38,6 +41,8 @@ nix build .#update-deps
   - ⚠️ **Potentially Breaking**: May introduce breaking changes
   - ⚠️ **Use Carefully**: Review all changes and test thoroughly before committing
   - 🚀 **Powerful**: Upgrades to latest versions respecting semantic versioning
+
+- **`--refresh-fortivpn-hashes`** refreshes only FortiVPN's pinned Git hashes.
 
 ## Features
 
@@ -67,6 +72,13 @@ Crane needs a hash for every git dependency. Without one it resolves the depende
 with `builtins.fetchGit { allRefs = true; }` during evaluation, which mirrors every
 ref the remote advertises -- GitHub serves `refs/pull/*` -- and prints the whole
 fetch to the eval log. A package with no `outputHashes` block is left alone.
+
+FortiVPN's Cargo lockfiles live in its source input, outside `ghafpkgs`.
+To update FortiVPN alone, run `nix flake update ghaf-fortivpn`, then
+`nix run .#update-deps -- --refresh-fortivpn-hashes`. The refresh fetches the
+pinned source and recomputes Git hashes from both Cargo lockfiles. A full
+`nix run .#update-deps` also refreshes these hashes. Commit `flake.lock` and any
+FortiVPN hash changes together.
 
 ### COSMIC Applets (libcosmic)
 A COSMIC applet has to use the same libcosmic as the COSMIC desktop it runs on,

@@ -14,6 +14,8 @@
   nodejs,
   # Generic tools
   git,
+  gawk,
+  jq,
   findutils,
   gnugrep,
   gnused,
@@ -51,6 +53,8 @@ writeShellApplication {
     nix-prefetch-git
     # System tools
     git
+    gawk
+    jq
     findutils
     gnugrep
     gnused
@@ -62,11 +66,16 @@ writeShellApplication {
 
     # Parse command line arguments
     UPGRADE_SOURCE=false
+    REFRESH_FORTIVPN_HASHES=false
 
     while [[ $# -gt 0 ]]; do
       case $1 in
         -u|--upgrade)
           UPGRADE_SOURCE=true
+          shift
+          ;;
+        --refresh-fortivpn-hashes)
+          REFRESH_FORTIVPN_HASHES=true
           shift
           ;;
         -h|--help)
@@ -77,12 +86,14 @@ writeShellApplication {
           echo "using libcosmic are pinned to the libcosmic of nixpkgs' cosmic-settings."
           echo ""
           echo "OPTIONS:"
-          echo "  -u, --upgrade    Upgrade source dependencies (not just lock files)"
-          echo "  -h, --help       Show this help message"
+          echo "  -u, --upgrade                   Upgrade source dependencies (not just lock files)"
+          echo "      --refresh-fortivpn-hashes   Refresh only FortiVPN's pinned Git hashes"
+          echo "  -h, --help                      Show this help message"
           echo ""
           echo "Examples:"
-          echo "  update-deps                 # Update lock files only (safe)"
-          echo "  update-deps --upgrade       # Upgrade source dependencies (potentially breaking)"
+          echo "  update-deps                            # Update lock files only (safe)"
+          echo "  update-deps --upgrade                  # Upgrade source dependencies (potentially breaking)"
+          echo "  update-deps --refresh-fortivpn-hashes  # Refresh FortiVPN's pinned Git hashes"
           echo ""
           exit 0
           ;;
@@ -93,6 +104,11 @@ writeShellApplication {
           ;;
       esac
     done
+
+    if [[ "$REFRESH_FORTIVPN_HASHES" == "true" && "$UPGRADE_SOURCE" == "true" ]]; then
+      echo "--refresh-fortivpn-hashes and --upgrade cannot be combined" >&2
+      exit 1
+    fi
 
     # Colors for output
     RED='\033[0;31m'
@@ -196,9 +212,6 @@ writeShellApplication {
     LIBCOSMIC_REV=""
     COSMIC_PANEL_REV=""
 
-    # Packages skipped because their libcosmic pin could not be resolved
-    SKIPPED_FILE=$(mktemp)
-
     # Look up a crate's git revision in a Cargo.lock
     lock_rev() {
       grep -A2 "^name = \"$2\"$" "$1" | grep -oP 'source = "git\+[^#"]*#\K[0-9a-f]+' | head -1
@@ -220,32 +233,55 @@ writeShellApplication {
     # which mirrors every ref the remote advertises (GitHub serves refs/pull/*)
     # and prints the whole fetch to the eval log. The hashes therefore have to
     # be refreshed whenever cargo update moves a git revision.
-    update_rust_output_hashes() {
+    update_rust_output_hashes() (
       local dir=$1
+      shift
       local nix_file="$dir/default.nix"
 
       if [[ ! -f "$nix_file" ]]; then
+        if (( $# > 0 )); then
+          log "$RED" "Missing $nix_file" >&2
+          return 1
+        fi
         return 0
       fi
 
       # Only packages that vendor git dependencies carry the block
       if ! grep -q "outputHashes" "$nix_file"; then
+        if (( $# > 0 )); then
+          log "$RED" "Missing outputHashes block in $nix_file" >&2
+          return 1
+        fi
         log "$YELLOW" "No outputHashes found in $nix_file, skipping..."
         return 0
       fi
 
-      if [[ ! -f "$dir/Cargo.lock" ]]; then
-        log "$YELLOW" "No Cargo.lock found in $dir, skipping outputHashes..."
-        return 0
+      local lockfiles=("$@")
+      if (( $# == 0 )); then
+        if [[ ! -f "$dir/Cargo.lock" ]]; then
+          log "$YELLOW" "No Cargo.lock found in $dir, skipping outputHashes..."
+          return 0
+        fi
+        lockfiles=("$dir/Cargo.lock")
+      fi
+
+      local sources
+      sources=$(sed -n 's/^source = "\(git+[^"[:space:]]*\)"$/\1/p' "''${lockfiles[@]}" | sort -u)
+      # FortiVPN's external lockfiles must use keys that match Crane's decoded sources.
+      if (( $# > 0 )) && [[ "$sources" == *%* ]]; then
+        log "$RED" "Percent-encoded Git sources need Crane's decoded hash keys" >&2
+        return 1
       fi
 
       log "$YELLOW" "Updating crane outputHashes in $nix_file..."
 
-      local entries_file
-      entries_file=$(mktemp)
+      local entries_file staged=""
+      entries_file=$(mktemp) || return 1
+      trap 'rm -f -- "$entries_file" ''${staged:+"$staged"}' EXIT
 
       local source body head_part url rev hash
       while IFS= read -r source; do
+        [[ -n "$source" ]] || continue
         # Cargo.lock records git sources as git+<url>[?params]#<rev>
         body=''${source#git+}
         rev=''${body##*#}
@@ -264,31 +300,36 @@ writeShellApplication {
         if [[ -z "$hash" ]]; then
           log "$RED" "Failed to prefetch $url at $rev"
           log "$YELLOW" "Leaving outputHashes in $nix_file untouched"
-          rm -f "$entries_file"
           return 1
         fi
 
         printf '      "%s" = "%s";\n' "$source" "$hash" >> "$entries_file"
-      done < <(grep -o 'source = "git+[^"]*"' "$dir/Cargo.lock" \
-        | sed 's/^source = "//; s/"$//' | sort -u)
+      done <<< "$sources"
+
+      # Stage on the same filesystem so the completed rewrite can be moved atomically.
+      staged=$(mktemp "$dir/.output-hashes.XXXXXX") || return 1
 
       # An empty attrset is written as `outputHashes = { };`, so normalise it to
       # the block form before splicing the freshly computed entries into it
-      sed -i 's/outputHashes = { };/outputHashes = {\n    };/' "$nix_file"
-
-      awk -v entries="$entries_file" '
+      if ! sed 's/outputHashes = { };/outputHashes = {\n    };/' "$nix_file" | awk -v entries="$entries_file" '
         /^[[:space:]]*outputHashes = \{[[:space:]]*$/ {
           print
-          while ((getline line < entries) > 0) print line
+          while ((status = getline line < entries) > 0) print line
+          if (status < 0) exit 1
+          blocks++
           in_block = 1
           next
         }
         in_block && /^[[:space:]]*\};[[:space:]]*$/ { in_block = 0; print; next }
         in_block { next }
         { print }
-      ' "$nix_file" > "$nix_file.new" && mv "$nix_file.new" "$nix_file"
-
-      rm -f "$entries_file"
+        END { if (in_block || blocks != 1) exit 1 }
+      ' > "$staged"; then
+        log "$RED" "Could not rewrite outputHashes in $nix_file" >&2
+        return 1
+      fi
+      chmod --reference="$nix_file" "$staged" || return 1
+      mv -fT -- "$staged" "$nix_file" || return 1
 
       # Line lengths change with the hashes, so hand the result back to treefmt
       local repo_root
@@ -298,6 +339,19 @@ writeShellApplication {
       fi
 
       log "$GREEN" "Updated outputHashes in $nix_file"
+    )
+
+    refresh_fortivpn_hashes() {
+      local repo_root=$1
+      local dir="$repo_root/packages/rust/ghaf-fortivpn"
+      if [[ "$REFRESH_FORTIVPN_HASHES" != "true" && ! -f "$dir/default.nix" ]]; then
+        return 0
+      fi
+
+      local src
+      src=$(nix flake prefetch --json --no-update-lock-file --inputs-from "$repo_root" \
+        flake:ghaf-fortivpn | jq -er '.storePath')
+      update_rust_output_hashes "$dir" "$src/gui/Cargo.lock" "$src/service/Cargo.lock"
     }
 
     # Function to update Go dependencies
@@ -544,6 +598,8 @@ writeShellApplication {
         log "$PURPLE" "Starting dependency update process in UPGRADE MODE..."
         log "$YELLOW" "⚠️  WARNING: This will upgrade source dependencies and may introduce breaking changes!"
         log "$YELLOW" "⚠️  Please review changes carefully and test builds before committing."
+      elif [[ "$REFRESH_FORTIVPN_HASHES" == "true" ]]; then
+        log "$GREEN" "Refreshing FortiVPN's pinned Git hashes..."
       else
         log "$GREEN" "Starting dependency update process (lock files only)..."
       fi
@@ -558,6 +614,15 @@ writeShellApplication {
       fi
 
       log "$GREEN" "Repository root: $repo_root"
+
+      refresh_fortivpn_hashes "$repo_root"
+      if [[ "$REFRESH_FORTIVPN_HASHES" == "true" ]]; then
+        return
+      fi
+
+      # Packages skipped because their libcosmic pin could not be resolved
+      local SKIPPED_FILE
+      SKIPPED_FILE=$(mktemp)
 
       if grep -rqs --include=Cargo.lock 'name = "libcosmic"' "$repo_root/packages"; then
         local cosmic_src
