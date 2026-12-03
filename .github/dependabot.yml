@@ -35,7 +35,7 @@ updates:
     schedule:
       interval: weekly
   - package-ecosystem: cargo
-    directory: /packages/rust/ghaf-kill-switch
+    directory: /packages/rust/ghaf-device-applet
     schedule:
       interval: weekly
     ignore:
