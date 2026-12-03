@@ -79,7 +79,7 @@ CodeQL runs comprehensive security analysis:
 - `vinotify` - Notification service
 
 ### Rust Packages
-- `ghaf-kill-switch` - GUI Application for kill switch
+- `ghaf-device-applet` - COSMIC applet for device passthrough and the privacy kill switch
 - `ghaf-mem-manager` - Memory management service
 - `ghaf-nw-packet-forwarder` - Network packet forwarding
 
