@@ -47,7 +47,7 @@ Python applications and utilities, all modernized with `pyproject.toml` + `uv`.
 ### 🦀 Rust (`packages/rust/`)
 High-performance system utilities written in Rust.
 
-- **`ghaf-kill-switch`** - GUI Application for kill switch
+- **`ghaf-device-applet`** - COSMIC applet for device passthrough and the privacy kill switch
 - **`ghaf-fortivpn`** - Secure COSMIC certificate importer for Fortinet VPN profiles
 - **`ghaf-fortivpn-service`** - Hardened certificate-import backend for `net-vm`
 - **`ghaf-mem-manager`** - Memory management utilities
@@ -93,7 +93,7 @@ nix develop
 # Build specific packages
 nix build .#ghaf-audio-control
 nix build .#ghaf-mem-manager
-nix build .#ghaf-kill-switch
+nix build .#ghaf-device-applet
 nix build .#ghaf-fortivpn
 nix build .#ghaf-fortivpn-service
 nix build .#ghaf-usb-applet

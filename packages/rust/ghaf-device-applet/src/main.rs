@@ -9,10 +9,10 @@ use tracing_subscriber::filter::LevelFilter;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Parser)]
-#[command(about = "USB passthrough panel applet for Ghaf")]
+#[command(about = "Device passthrough and privacy panel applet for Ghaf")]
 struct Args {
-    /// vhotplug server vsock port
-    #[arg(long, default_value_t = ghaf_usb_passthrough_applet::DEFAULT_PORT)]
+    /// Device manager (vhotplug) vsock port
+    #[arg(long, default_value_t = ghaf_device_applet::DEFAULT_PORT)]
     port: u32,
     /// Log level of this applet: off, error, warn, info, debug, trace.
     /// Libraries (libcosmic, iced, ...) always log at warn and above.
@@ -24,7 +24,7 @@ fn main() -> cosmic::iced::Result {
     let args = Args::parse();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new(format!(
-            "warn,ghaf_usb_passthrough_applet={}",
+            "warn,ghaf_device_applet={}",
             args.loglevel
         )))
         // The journal adds its own timestamps and does not render colors.
@@ -32,7 +32,7 @@ fn main() -> cosmic::iced::Result {
         .with_ansi(false)
         .init();
 
-    tracing::info!("Starting USB passthrough applet with version {VERSION}");
+    tracing::info!("Starting device applet with version {VERSION}");
 
-    ghaf_usb_passthrough_applet::run(args.port)
+    ghaf_device_applet::run(args.port)
 }

@@ -8,11 +8,14 @@
 let
   craneLib = crane.mkLib pkgs;
 
+  # Common arguments can be set here to avoid repeating them later
+  # Note: changes here will rebuild all dependency crates
   commonArgs = {
     src = ./.;
     strictDeps = true;
 
-    pname = "ghaf-usb-passthrough-applet";
+    # Add metadata from Cargo.toml
+    pname = "ghaf-device-applet";
     version = "0.1.0";
 
     # Links the libraries libcosmic dlopen()s and wraps the binary with the
@@ -22,13 +25,18 @@ let
       libcosmicAppHook
     ];
 
+    # Environment variables for build
     CARGO_BUILD_INCREMENTAL = "false";
     RUST_BACKTRACE = "1";
 
-    # Pin the tree hash of every git dependency in Cargo.lock so crane uses
-    # substitutable fetchgit derivations instead of builtins.fetchGit.
-    # Regenerate after any cargo update that moves a revision: crane reports
-    # the expected value as a hash mismatch.
+    # Pin the tree hash of every git dependency in Cargo.lock. Without these,
+    # crane resolves each one with `builtins.fetchGit { allRefs = true; }` at
+    # evaluation time, which mirrors every ref the remote advertises -- GitHub
+    # serves refs/pull/* -- and prints the whole fetch to the eval log. Given a
+    # hash, crane uses a plain fetchgit derivation instead, so the checkout is
+    # substitutable and evaluation stays offline.
+    # Regenerate after any cargo update that moves a revision: crane reports the
+    # expected value as a hash mismatch.
     outputHashes = {
       "git+https://github.com/iced-rs/cryoglyph.git?rev=e429a025df36ab8145708acb309080ae3deec17a#e429a025df36ab8145708acb309080ae3deec17a" =
         "sha256-10JUHl1ktbqLaReuiU3HPa4r2KvsoryyJoF3BFoge3U=";
@@ -57,10 +65,13 @@ let
     };
   };
 
+  # Build only the cargo dependencies (for caching)
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
+  # Run cargo test
   cargoTest = craneLib.cargoTest (commonArgs // { inherit cargoArtifacts; });
 
+  # Run cargo clippy for linting
   cargoClippy = craneLib.cargoClippy (
     commonArgs
     // {
@@ -68,36 +79,40 @@ let
       cargoClippyExtraArgs = "--all-targets -- --deny warnings";
     }
   );
-in
-craneLib.buildPackage (
-  commonArgs
-  // {
-    inherit cargoArtifacts;
 
-    passthru.tests = {
-      inherit cargoTest cargoClippy;
-    };
+  # Build the actual application
+  ghaf-device-applet = craneLib.buildPackage (
+    commonArgs
+    // {
+      inherit cargoArtifacts;
 
-    postInstall = ''
-      mv "$out/bin/ghaf-usb-passthrough-applet" "$out/bin/cosmic-applet-usb-passthrough"
-      install -Dm644 data/ae.tii.CosmicAppletUsbPassthrough.desktop -t $out/share/applications
-    '';
+      passthru.tests = {
+        inherit cargoTest cargoClippy;
+      };
 
-    meta = {
-      description = "COSMIC panel applet for USB device passthrough to Ghaf VMs";
-      longDescription = ''
-        A libcosmic panel applet that lists USB devices reported by the
-        vhotplug service, lets the user attach each device to one of its
-        allowed VMs (or detach it), and notifies the user when a newly
-        connected device needs a VM assignment.
+      postInstall = ''
+        mv "$out/bin/ghaf-device-applet" "$out/bin/cosmic-applet-devices"
+        install -Dm644 data/ae.tii.CosmicAppletDevices.desktop -t $out/share/applications
+        install -Dm644 data/icons/scalable/status/*.svg -t $out/share/icons/hicolor/scalable/status
       '';
-      homepage = "https://github.com/tiiuae/ghafpkgs";
-      license = lib.licenses.asl20;
-      platforms = [
-        "x86_64-linux"
-        "aarch64-linux"
-      ];
-      mainProgram = "cosmic-applet-usb-passthrough";
-    };
-  }
-)
+
+      meta = {
+        description = "COSMIC panel applet for Ghaf device passthrough and privacy";
+        longDescription = ''
+          Lists the devices passed through to Ghaf VMs, lets the user block
+          each one, move it to another allowed VM, or block the microphone,
+          camera, Wi-Fi and Bluetooth at once, through the device manager
+          (vhotplug) API. Also provides the ghaf-kill-switch command.
+        '';
+        homepage = "https://github.com/tiiuae/ghafpkgs";
+        license = lib.licenses.asl20;
+        platforms = [
+          "x86_64-linux"
+          "aarch64-linux"
+        ];
+        mainProgram = "cosmic-applet-devices";
+      };
+    }
+  );
+in
+ghaf-device-applet

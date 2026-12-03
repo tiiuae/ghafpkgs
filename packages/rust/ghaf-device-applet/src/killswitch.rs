@@ -3,10 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 //! Blocks devices by detaching them from their VMs through the device manager.
-use std::future;
 
 use cosmic::iced::futures::future::join_all;
-use cosmic::iced::futures::{Stream, StreamExt};
 use serde_json::json;
 
 use crate::api;
@@ -56,14 +54,14 @@ impl Device {
         Self::ALL.into_iter().find(|d| d.arg() == arg)
     }
 
-    fn bus(self) -> &'static str {
+    pub fn bus(self) -> &'static str {
         match self {
             Self::Microphone | Self::WiFi => "pci",
             Self::Camera | Self::Bluetooth => "usb",
         }
     }
 
-    fn tag(self) -> &'static str {
+    pub fn tag(self) -> &'static str {
         match self {
             Self::Microphone => "audio",
             Self::Camera => "cam",
@@ -87,22 +85,21 @@ impl Status {
         self.0[device as usize] = state;
     }
 
-    /// Set every present device to `enabled`.
-    pub fn set_all(&mut self, enabled: bool) {
-        for state in self.0.iter_mut().flatten() {
-            *state = enabled;
-        }
-    }
-
     pub fn present(self) -> impl Iterator<Item = (Device, bool)> {
         Device::ALL
             .into_iter()
             .filter_map(move |d| self.get(d).map(|enabled| (d, enabled)))
     }
+}
 
-    pub fn all_blocked(self) -> bool {
-        self.present().all(|(_, enabled)| !enabled)
-    }
+/// Whether any listed device is attached to a VM; `None` when none is listed.
+fn attached_state(resp: api::Response) -> Option<bool> {
+    let vms: Vec<bool> = match (resp.pci_devices, resp.usb_devices) {
+        (Some(pci), _) => pci.iter().map(|d| d.vm.is_some()).collect(),
+        (None, Some(usb)) => usb.iter().map(|d| d.vm.is_some()).collect(),
+        (None, None) => Vec::new(),
+    };
+    (!vms.is_empty()).then(|| vms.contains(&true))
 }
 
 /// Whether `device` is unblocked: at least one device with its tag is
@@ -114,8 +111,7 @@ async fn device_state(port: u32, device: Device) -> Result<Option<bool>, String>
     )
     .await
     .map_err(|e| format!("Failed to read {} status: {e}", device.arg()))?;
-    let listed = resp.pci_devices.or(resp.usb_devices).unwrap_or_default();
-    Ok((!listed.is_empty()).then(|| listed.iter().any(|d| d.vm.is_some())))
+    Ok(attached_state(resp))
 }
 
 pub async fn status(port: u32) -> Result<Status, String> {
@@ -161,18 +157,29 @@ pub async fn set_all(port: u32, enabled: bool) -> Result<(), String> {
     }
 }
 
-/// Whether `event` reports a device being attached to or detached from a VM.
-fn is_attach_change(event: &str) -> bool {
-    matches!(
-        event,
-        "pci_attached" | "pci_detached" | "usb_attached" | "usb_detached"
-    )
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Endless stream that yields whenever a device is attached to or detached
-/// from a VM.
-pub fn changes(port: &u32) -> impl Stream<Item = ()> + use<> {
-    api::events(*port)
-        .filter(|event| future::ready(is_attach_change(event)))
-        .map(|_| ())
+    fn reply(json: &str) -> api::Response {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn attached_state_reads_either_bus() {
+        assert_eq!(
+            attached_state(reply(r#"{"result":"ok","pci_devices":[]}"#)),
+            None
+        );
+        assert_eq!(
+            attached_state(reply(
+                r#"{"result":"ok","pci_devices":[{"vm":null},{"vm":"audio-vm"}]}"#
+            )),
+            Some(true)
+        );
+        assert_eq!(
+            attached_state(reply(r#"{"result":"ok","usb_devices":[{"vm":null}]}"#)),
+            Some(false)
+        );
+    }
 }
