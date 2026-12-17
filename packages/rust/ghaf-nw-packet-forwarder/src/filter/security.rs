@@ -2,7 +2,7 @@
     SPDX-FileCopyrightText: 2022-2026 TII (SSRC) and the Ghaf contributors
     SPDX-License-Identifier: Apache-2.0
 */
-use log::{debug, info, warn};
+use log::{debug, warn};
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
@@ -188,7 +188,7 @@ impl RateLimiter {
                 .is_some_and(|&t| now.duration_since(t) <= self.window)
         });
 
-        info!("Cleanup done: Active routes num: {}", self.routes.len());
+        debug!("Cleanup done: Active routes num: {}", self.routes.len());
         debug!("Active routes: {:?}", self.routes);
     }
 }
