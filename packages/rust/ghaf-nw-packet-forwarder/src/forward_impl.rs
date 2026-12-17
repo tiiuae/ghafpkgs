@@ -204,7 +204,7 @@ pub mod forward {
             // );
             match tx.send_to(eth_packet.packet(), None) {
                 Some(Ok(())) => {
-                    info!(
+                    debug!(
                         "Ext to Int - Forwarded packet: {}",
                         parse_packet(eth_packet)
                     );
@@ -493,7 +493,7 @@ pub mod forward {
         } else if modify_int_to_ext_packet(eth_packet, &ext_mac, &ext_ip) {
             match tx.send_to(eth_packet.packet(), None) {
                 Some(Ok(())) => {
-                    info!(
+                    debug!(
                         "Int to Ext - Forwarded packet: {}",
                         parse_packet(eth_packet)
                     );
